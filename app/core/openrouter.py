@@ -1,7 +1,5 @@
-import os
 import json
 import logging
-import hashlib
 from typing import List, Generator, Dict, Any, Optional
 from app.config import settings
 from app.models.schemas import QuizGenerateResponse, QuizQuestion
@@ -17,7 +15,8 @@ def get_openrouter_client() -> Optional[Any]:
         return OpenAI(
             base_url="https://openrouter.ai/api/v1",
             api_key=settings.OPENROUTER_API_KEY,
-            timeout=15.0,
+            timeout=60.0,
+            max_retries=0,  # permintaan gagal ikut menghabiskan kuota harian
             default_headers={
                 "HTTP-Referer": "http://localhost:5173",
                 "X-Title": "Qurio"
@@ -27,35 +26,40 @@ def get_openrouter_client() -> Optional[Any]:
         logger.warning(f"Gagal menginisialisasi OpenRouter client: {e}")
         return None
 
-def generate_deterministic_embedding(text: str) -> List[float]:
-    """Menghasilkan vector embedding deterministik 768 dimensi."""
-    hasher = hashlib.sha256(text.encode('utf-8')).digest()
-    vec = []
-    for i in range(768):
-        byte_val = hasher[i % len(hasher)]
-        vec.append(round((byte_val / 255.0) * 2 - 1, 6))
-    return vec
+class AIUnavailableError(Exception):
+    """Semua model AI gagal merespons, atau AI belum dikonfigurasi di production."""
 
-def get_embedding(text: str) -> List[float]:
-    """
-    Menghasilkan vector embedding 768 dimensi via OpenRouter atau fallback deterministik.
-    """
-    client = get_openrouter_client()
-    if client:
-        # Coba model embedding OpenRouter jika tersedia
-        for emb_model in ["baai/bge-base-en-v1.5", "text-embedding-3-small"]:
-            try:
-                kwargs: Dict[str, Any] = {"model": emb_model, "input": text}
-                if emb_model == "text-embedding-3-small":
-                    kwargs["dimensions"] = 768
-                res = client.embeddings.create(**kwargs)
-                if res and res.data and len(res.data[0].embedding) == 768:
-                    return res.data[0].embedding
-            except Exception as e:
-                logger.debug(f"OpenRouter embedding model {emb_model} tidak tersedia: {e}")
-                continue
-    
-    return generate_deterministic_embedding(text)
+    user_message = "Layanan AI sedang tidak tersedia atau kuota harian habis. Silakan coba lagi nanti."
+
+
+def _candidate_models() -> List[str]:
+    models = [settings.OPENROUTER_MODEL, "openrouter/free", "google/gemma-4-31b-it:free", "meta-llama/llama-3.3-70b-instruct:free"]
+    return list(dict.fromkeys(models))
+
+
+def _ensure_sample_output_allowed(client: Optional[Any]) -> None:
+    """Teks contoh hanya untuk development tanpa API key, agar tidak dikira berasal dari materi."""
+    if client or settings.APP_ENV != "development":
+        raise AIUnavailableError()
+
+
+def _normalize_quiz_questions(raw_questions: List[Dict[str, Any]], default_page: int) -> List[Dict[str, Any]]:
+    """Merapikan soal dari AI. Soal tanpa 4 opsi atau tanpa kunci yang jelas dibuang, bukan ditebak."""
+    questions = []
+    for raw in raw_questions:
+        options = [str(o).strip() for o in raw.get("options") or []]
+        answer = str(raw.get("correct_answer") or "").strip()[:1].upper()
+        if len(options) != 4 or answer not in ("A", "B", "C", "D"):
+            logger.warning("Soal kuis dari AI dibuang: opsi atau kunci jawaban tidak valid.")
+            continue
+        questions.append({
+            **raw,
+            "id": len(questions) + 1,
+            "options": [o if o.startswith(f"{p}.") else f"{p}. {o}" for p, o in zip("ABCD", options)],
+            "correct_answer": answer,
+            "relevant_page": raw.get("relevant_page") or default_page,
+        })
+    return questions
 
 # ==============================================================================
 # PROMPT TUTOR AKADEMIS RESMI QURIO
@@ -136,8 +140,8 @@ Instruksi: Berikan jawaban akademis formal yang tepat, ringkas, dan sertakan sit
     # 1. OpenRouter Streaming (Model Free tanpa batasan ketat)
     or_client = get_openrouter_client()
     if or_client:
-        candidate_models = [settings.OPENROUTER_MODEL, "openrouter/free", "google/gemma-4-31b-it:free", "meta-llama/llama-3.3-70b-instruct:free"]
-        for model_name in candidate_models:
+        for model_name in _candidate_models():
+            has_yielded = False
             try:
                 messages = [
                     {"role": "system", "content": system_prompt},
@@ -155,7 +159,6 @@ Instruksi: Berikan jawaban akademis formal yang tepat, ringkas, dan sertakan sit
                     temperature=0.3,
                     timeout=15.0
                 )
-                has_yielded = False
                 for chunk in stream:
                     if chunk.choices and chunk.choices[0].delta.content:
                         has_yielded = True
@@ -163,10 +166,15 @@ Instruksi: Berikan jawaban akademis formal yang tepat, ringkas, dan sertakan sit
                 if has_yielded:
                     return
             except Exception as e:
+                if has_yielded:
+                    logger.error(f"Aliran jawaban dari {model_name} terputus: {e}")
+                    raise AIUnavailableError() from e
                 logger.warning(f"OpenRouter chat model {model_name} gagal: {e}, mencoba alternatif...")
                 continue
 
-    # Fallback streaming jika koneksi OpenRouter belum dikonfigurasi / offline
+    _ensure_sample_output_allowed(or_client)
+
+    # Jawaban contoh untuk development tanpa API key
     if is_yt:
         yield f"Berdasarkan analisis transkrip materi video YouTube:\n\n"
         if context_chunks:
@@ -221,8 +229,7 @@ Aturan Kuis:
 
     or_client = get_openrouter_client()
     if or_client:
-        candidate_models = [settings.OPENROUTER_MODEL, "openrouter/free", "google/gemma-4-31b-it:free", "meta-llama/llama-3.3-70b-instruct:free"]
-        for model_name in candidate_models:
+        for model_name in _candidate_models():
             try:
                 system_quiz = (
                     "Anda adalah Quiz & Assessment Master. Buat kuis pilihan ganda akademis berdasarkan materi teks. "
@@ -244,39 +251,19 @@ Aturan Kuis:
                     data = {"topic": topic, "total_questions": len(data), "questions": data}
                 elif "questions" not in data and "quiz" in data:
                     data["questions"] = data["quiz"]
-                if "topic" not in data:
-                    data["topic"] = topic
-                if "total_questions" not in data:
-                    data["total_questions"] = len(data.get("questions", []))
-                
-                # Standarisasi format opsi A., B., C., D.
-                for idx, q in enumerate(data.get("questions", [])):
-                    if "id" not in q:
-                        q["id"] = idx + 1
-                    opts = q.get("options", [])
-                    formatted_opts = []
-                    prefixes = ["A. ", "B. ", "C. ", "D. "]
-                    for i, opt in enumerate(opts[:4]):
-                        opt_str = str(opt).strip()
-                        if not any(opt_str.startswith(p) for p in ["A.", "B.", "C.", "D."]):
-                            formatted_opts.append(f"{prefixes[i]}{opt_str}")
-                        else:
-                            formatted_opts.append(opt_str)
-                    while len(formatted_opts) < 4:
-                        formatted_opts.append(f"{prefixes[len(formatted_opts)]}Opsi pelengkap.")
-                    q["options"] = formatted_opts
-                    if not q.get("correct_answer") or q["correct_answer"] not in ["A", "B", "C", "D"]:
-                        q["correct_answer"] = "A"
-                    if not q.get("relevant_page"):
-                        q["relevant_page"] = context_chunks[0]["page_number"] if context_chunks else 1
-
-                if data.get("questions"):
-                    return QuizGenerateResponse(**data)
+                default_page = context_chunks[0]["page_number"] if context_chunks else 1
+                questions = _normalize_quiz_questions(data.get("questions") or [], default_page)[:num_questions]
+                if questions:
+                    return QuizGenerateResponse(
+                        topic=data.get("topic") or topic, total_questions=len(questions), questions=questions
+                    )
             except Exception as e:
                 logger.warning(f"OpenRouter quiz model {model_name} gagal: {e}, mencoba berikutnya...")
                 continue
 
-    # Fallback kuis jika OpenRouter offline
+    _ensure_sample_output_allowed(or_client)
+
+    # Kuis contoh untuk development tanpa API key
     sample_page = context_chunks[0]['page_number'] if context_chunks else 1
     fallback_questions = []
     for i in range(1, num_questions + 1):
@@ -326,8 +313,7 @@ Format JSON Wajib:
 
     or_client = get_openrouter_client()
     if or_client:
-        candidate_models = [settings.OPENROUTER_MODEL, "openrouter/free", "google/gemma-4-31b-it:free", "meta-llama/llama-3.3-70b-instruct:free"]
-        for model_name in candidate_models:
+        for model_name in _candidate_models():
             try:
                 res = or_client.chat.completions.create(
                     model=model_name,
@@ -352,7 +338,9 @@ Format JSON Wajib:
                 logger.warning(f"OpenRouter summary model {model_name} gagal: {e}, mencoba alternatif...")
                 continue
 
-    # Fallback akademis jika OpenRouter offline
+    _ensure_sample_output_allowed(or_client)
+
+    # Ringkasan contoh untuk development tanpa API key
     return {
         "executive_summary": (
             f"Dokumen '{doc_title}' mencakup pembahasan akademis komprehensif. "

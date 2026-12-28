@@ -1,6 +1,7 @@
 from pydantic import BaseModel, Field, ConfigDict
 from typing import List, Optional, Dict, Any
 from datetime import datetime
+from uuid import UUID
 
 # Document Schemas
 class DocumentResponse(BaseModel):
@@ -20,6 +21,20 @@ class DocumentListResponse(BaseModel):
 
 class YouTubeReferenceRequest(BaseModel):
     url: str
+
+class UploadUrlRequest(BaseModel):
+    filename: str = Field(min_length=1, max_length=255)
+    file_size_bytes: int = Field(ge=0)
+
+class UploadUrlResponse(BaseModel):
+    """token bernilai None jika server memakai penyimpanan lokal (pakai /documents/upload)."""
+    document_id: str
+    path: Optional[str] = None
+    token: Optional[str] = None
+
+class ProcessUploadRequest(BaseModel):
+    document_id: UUID
+    filename: str = Field(min_length=1, max_length=255)
 
 class DocumentPageContent(BaseModel):
     page_number: int

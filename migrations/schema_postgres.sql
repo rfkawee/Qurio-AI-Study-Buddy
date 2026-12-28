@@ -43,6 +43,12 @@ CREATE TABLE IF NOT EXISTS documents (
 CREATE INDEX IF NOT EXISTS idx_documents_user_id ON documents(user_id);
 CREATE INDEX IF NOT EXISTS idx_documents_created_at ON documents(created_at DESC);
 
+-- 3b. Tabel Isi Dokumen per Halaman (untuk Content Reader)
+CREATE TABLE IF NOT EXISTS document_contents (
+    document_id VARCHAR(36) PRIMARY KEY REFERENCES documents(id) ON DELETE CASCADE,
+    pages JSONB NOT NULL
+);
+
 -- 4. Tabel Potongan Dokumen & Vektor Semantik (Document Chunks)
 CREATE TABLE IF NOT EXISTS document_chunks (
     id VARCHAR(36) PRIMARY KEY,
@@ -133,9 +139,30 @@ CREATE TABLE IF NOT EXISTS study_notes (
 
 CREATE INDEX IF NOT EXISTS idx_study_notes_user_doc ON study_notes(user_id, document_id);
 
+-- 10. Keamanan: tabel tidak boleh terbaca lewat API publik Supabase
+-- Anon key Supabase ada di browser. Seluruh akses data melewati backend (pemilik tabel, tidak terkena RLS),
+-- jadi RLS diaktifkan tanpa policy dan hak peran publik dicabut.
+DO $$
+DECLARE
+    tbl TEXT;
+    public_role TEXT;
+BEGIN
+    FOREACH tbl IN ARRAY ARRAY[
+        'users', 'documents', 'document_contents', 'document_chunks', 'chat_messages',
+        'quiz_results', 'document_summaries', 'bookmarks', 'study_notes'
+    ] LOOP
+        EXECUTE format('ALTER TABLE public.%I ENABLE ROW LEVEL SECURITY', tbl);
+        -- Peran ini hanya ada di Supabase, tidak di PostgreSQL biasa
+        FOR public_role IN SELECT rolname FROM pg_roles WHERE rolname IN ('anon', 'authenticated') LOOP
+            EXECUTE format('REVOKE ALL ON public.%I FROM %I', tbl, public_role);
+        END LOOP;
+    END LOOP;
+END $$;
+
 -- Komentar Dokumentasi Skema
 COMMENT ON TABLE users IS 'Menyimpan profil akun siswa, preferensi tema, dan setelan timer Pomodoro';
 COMMENT ON TABLE documents IS 'Menyimpan metadata materi pembelajaran (PDF, Word, PPTX, TXT, YouTube)';
+COMMENT ON TABLE document_contents IS 'Menyimpan isi teks per halaman untuk Content Reader';
 COMMENT ON TABLE document_chunks IS 'Menyimpan potongan teks dan embedding vektor 768 dimensi untuk pgvector RAG';
 COMMENT ON TABLE chat_messages IS 'Menyimpan riwayat tanya jawab pengguna dengan sitasi halaman/waktu';
 COMMENT ON TABLE quiz_results IS 'Menyimpan rekam jejak pengerjaan kuis dan evaluasi jawaban';

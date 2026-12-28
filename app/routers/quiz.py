@@ -9,7 +9,7 @@ from app.models.schemas import (
     QuizSubmitRequest, QuizSubmitResponse, QuestionResultDetail,
     QuizHistoryItem
 )
-from app.core.openrouter import generate_structured_quiz
+from app.core.openrouter import AIUnavailableError, generate_structured_quiz
 from app.core.rag import retrieve_relevant_chunks
 from app.core.auth import get_current_member_id
 from app.core.ownership import get_owned_document
@@ -38,12 +38,15 @@ def generate_quiz(
     if not relevant_chunks:
         raise HTTPException(status_code=400, detail="Materi dokumen tidak cukup untuk membuat kuis.")
 
-    quiz_response = generate_structured_quiz(
-        topic=req.topic or "Materi Dokumen",
-        num_questions=req.num_questions,
-        context_chunks=relevant_chunks
-    )
-    return quiz_response
+    try:
+        return generate_structured_quiz(
+            topic=req.topic or "Materi Dokumen",
+            num_questions=req.num_questions,
+            context_chunks=relevant_chunks
+        )
+    except AIUnavailableError as e:
+        logger.error("Pembuatan kuis gagal: seluruh model AI tidak tersedia.")
+        raise HTTPException(status_code=500, detail=e.user_message) from e
 
 @router.post("/submit", response_model=QuizSubmitResponse)
 def submit_quiz(

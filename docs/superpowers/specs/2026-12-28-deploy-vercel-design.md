@@ -1,6 +1,6 @@
 # Rancangan: deploy Qurio ke Vercel + Supabase
 
-Status: menunggu persetujuan
+Status: disetujui 2026-12-28
 
 ## Tujuan
 Qurio bisa dibuka siapa pun lewat tautan publik, tanpa biaya hosting atau domain. Dugaan pemakaian: demo skripsi (belum dikonfirmasi).

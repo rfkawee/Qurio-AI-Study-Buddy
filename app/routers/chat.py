@@ -8,7 +8,7 @@ from app.database import get_db, SessionLocal
 from app.models.db_models import ChatMessage
 from app.models.schemas import ChatRequest, ChatResponse, ChatMessageResponse
 from app.core.rag import retrieve_relevant_chunks
-from app.core.openrouter import generate_chat_stream
+from app.core.openrouter import AIUnavailableError, generate_chat_stream
 from app.core.auth import get_current_member_id
 from app.core.ownership import get_owned_document
 
@@ -35,11 +35,12 @@ async def chat_rag(
     citations = sorted(list(set([c["page_number"] for c in relevant_chunks])))
     source_type = doc.source_type or "pdf"
     doc_topics = doc.topics or []
+    document_id = doc.id
 
     # 2. Simpan pesan User ke DB per member_id
     try:
         user_msg = ChatMessage(
-            document_id=doc.id,
+            document_id=document_id,
             user_id=member_id,
             role="user",
             content=req.question,
@@ -53,23 +54,28 @@ async def chat_rag(
     def sse_event_stream():
         full_text = ""
         # 3. Stream tokens dari OpenRouter LLM
-        for token in generate_chat_stream(
-            req.question,
-            relevant_chunks,
-            req.history,
-            source_type=source_type,
-            topics=doc_topics
-        ):
-            full_text += token
-            payload = json.dumps({"token": token, "done": False})
-            yield f"data: {payload}\n\n"
+        try:
+            for token in generate_chat_stream(
+                req.question,
+                relevant_chunks,
+                [h.model_dump() for h in req.history or []],
+                source_type=source_type,
+                topics=doc_topics
+            ):
+                full_text += token
+                payload = json.dumps({"token": token, "done": False})
+                yield f"data: {payload}\n\n"
+        except AIUnavailableError as e:
+            logger.error("Chat gagal: model AI tidak tersedia atau aliran jawaban terputus.")
+            yield f"data: {json.dumps({'error': e.user_message, 'done': True})}\n\n"
+            return
 
         # 4. Simpan respons asisten ke DB setelah stream selesai
         try:
             save_db = SessionLocal()
             try:
                 assistant_msg = ChatMessage(
-                    document_id=doc.id,
+                    document_id=document_id,
                     user_id=member_id,
                     role="assistant",
                     content=full_text,

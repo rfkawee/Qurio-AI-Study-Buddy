@@ -9,7 +9,7 @@ from app.models.schemas import SummaryRequest, SummaryResponse
 from app.config import settings
 from app.core.auth import get_current_member_id
 from app.core.ownership import get_owned_document
-from app.core.openrouter import generate_document_summary
+from app.core.openrouter import AIUnavailableError, generate_document_summary
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/summary", tags=["Summary"])
@@ -76,11 +76,15 @@ def get_summary(
     combined_context = "\n\n".join(sample_texts)
 
     # Buat ringkasan menggunakan OpenRouter API
-    summary_data = generate_document_summary(
-        doc_title=doc.filename,
-        combined_context=combined_context,
-        topic=req.topic
-    )
+    try:
+        summary_data = generate_document_summary(
+            doc_title=doc.filename,
+            combined_context=combined_context,
+            topic=req.topic
+        )
+    except AIUnavailableError as e:
+        logger.error("Pembuatan ringkasan gagal: seluruh model AI tidak tersedia.")
+        raise HTTPException(status_code=500, detail=e.user_message) from e
     executive_summary = summary_data["executive_summary"]
     key_points = summary_data["key_points"]
     glossary = summary_data["glossary"]

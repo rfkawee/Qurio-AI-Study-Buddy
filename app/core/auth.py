@@ -100,7 +100,8 @@ def get_current_member_id(
     """
     Menentukan member_id dari request.
     1. Bearer token: diverifikasi ke Supabase, member_id diturunkan dari UID.
-    2. Tanpa kredensial (atau eksplisit MBR-GUEST): akun tamu bersama.
+    2. Tanpa kredensial (atau eksplisit MBR-GUEST): akun tamu bersama, hanya pada mode development.
+       Di production ditolak karena dokumen tamu saling terlihat.
     3. X-Member-Id: hanya dipercaya pada mode development tanpa Supabase, karena
        header ini dapat diisi bebas oleh klien. Selain itu ditolak dengan HTTP 401.
     """
@@ -113,9 +114,10 @@ def get_current_member_id(
         return member_id_from_uid(verify_supabase_token(token.strip()))
 
     claimed_id = (x_member_id or "").strip()
-    if not claimed_id or claimed_id == GUEST_MEMBER_ID:
+    is_guest = not claimed_id or claimed_id == GUEST_MEMBER_ID
+    if is_guest and settings.APP_ENV == "development":
         return GUEST_MEMBER_ID
 
-    if is_supabase_configured() or settings.APP_ENV != "development":
+    if is_guest or is_supabase_configured() or settings.APP_ENV != "development":
         raise _unauthorized("Autentikasi diperlukan. Silakan masuk kembali.")
     return claimed_id if claimed_id.startswith("MBR-") else f"MBR-{claimed_id[:8].upper()}"

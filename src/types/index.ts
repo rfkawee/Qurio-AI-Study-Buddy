@@ -13,6 +13,13 @@ export interface DocumentItem {
   created_at: string;
 }
 
+/** Izin unggah dari server; path dan token bernilai null pada penyimpanan lokal. */
+export interface UploadTicket {
+  document_id: string;
+  path: string | null;
+  token: string | null;
+}
+
 export interface DocumentPageContent {
   page_number: number;
   text: string;

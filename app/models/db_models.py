@@ -9,9 +9,9 @@ try:
         from pgvector.sqlalchemy import Vector
         EmbeddingType = Vector(768)
     else:
-        EmbeddingType = JSON
+        EmbeddingType = JSON(none_as_null=True)
 except ImportError:
-    EmbeddingType = JSON
+    EmbeddingType = JSON(none_as_null=True)
 
 
 class User(Base):
@@ -50,12 +50,23 @@ class Document(Base):
     filename = synonym("title")
 
     user = relationship("User", back_populates="documents")
+    content = relationship("DocumentContent", back_populates="document", uselist=False, cascade="all, delete-orphan")
     chunks = relationship("DocumentChunk", back_populates="document", cascade="all, delete-orphan")
     chat_messages = relationship("ChatMessage", back_populates="document", cascade="all, delete-orphan")
     quizzes = relationship("QuizResult", back_populates="document", cascade="all, delete-orphan")
     summaries = relationship("DocumentSummary", back_populates="document", cascade="all, delete-orphan")
     bookmarks = relationship("Bookmark", back_populates="document", cascade="all, delete-orphan")
     notes = relationship("StudyNote", back_populates="document")
+
+
+class DocumentContent(Base):
+    """Isi teks per halaman untuk Content Reader, dipisah agar daftar dokumen tetap ringan."""
+    __tablename__ = "document_contents"
+
+    document_id = Column(String(36), ForeignKey("documents.id", ondelete="CASCADE"), primary_key=True)
+    pages = Column(JSON, nullable=False)
+
+    document = relationship("Document", back_populates="content")
 
 
 class DocumentChunk(Base):
