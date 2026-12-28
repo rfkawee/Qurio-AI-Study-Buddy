@@ -20,6 +20,7 @@ from app.core.youtube_parser import (
 from app.core.chunker import process_document_pages
 from app.core.openrouter import get_embedding
 from app.core.auth import get_current_member_id
+from app.core.ownership import get_owned_document
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/documents", tags=["Documents"])
@@ -246,10 +247,14 @@ def get_document_content(
 
 
 @router.get("/{document_id}/file")
-def get_document_file(document_id: str, db: Session = Depends(get_db)):
+def get_document_file(
+    document_id: str,
+    db: Session = Depends(get_db),
+    member_id: str = Depends(get_current_member_id)
+):
     """Streaming file asli untuk ditampilkan pada In-App Viewer."""
-    doc = db.query(Document).filter(Document.id == document_id).first()
-    if not doc or not os.path.exists(doc.file_path):
+    doc = get_owned_document(db, document_id, member_id)
+    if not os.path.exists(doc.file_path):
         raise HTTPException(status_code=404, detail="Berkas tidak ditemukan di server.")
     
     media_type = "application/pdf"

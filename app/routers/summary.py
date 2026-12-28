@@ -4,10 +4,11 @@ from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 from app.database import get_db
-from app.models.db_models import Document, DocumentChunk, DocumentSummary
+from app.models.db_models import DocumentChunk, DocumentSummary
 from app.models.schemas import SummaryRequest, SummaryResponse
 from app.config import settings
 from app.core.auth import get_current_member_id
+from app.core.ownership import get_owned_document
 from app.core.openrouter import generate_document_summary
 
 logger = logging.getLogger(__name__)
@@ -49,9 +50,7 @@ def get_summary(
     Membuat ringkasan terstruktur dari dokumen atau topik tertentu.
     Jika ringkasan sudah pernah dibuat dan req.force_refresh == False, langsung mengembalikan dari database.
     """
-    doc = db.query(Document).filter(Document.id == req.document_id).first()
-    if not doc:
-        raise HTTPException(status_code=404, detail="Dokumen tidak ditemukan.")
+    doc = get_owned_document(db, req.document_id, member_id)
 
     # 0. Cek apakah ringkasan sudah pernah dibuat sebelumnya untuk dokumen & member ini
     existing_record = (

@@ -5,7 +5,7 @@ import { supabase, isSupabaseConfigured } from '../lib/supabase';
 interface AuthModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onSuccess: (email: string) => void;
+  onSuccess: (email: string, supabaseUid?: string) => void;
   notice?: string | null;
 }
 
@@ -89,7 +89,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, onSuccess
         if (data.session && data.user) {
           const userEm = data.user.email || cleanEmail;
           localStorage.setItem('qurio_user_email', userEm);
-          onSuccess(userEm);
+          onSuccess(userEm, data.user.id);
           onClose();
         } else if (data.user) {
           // Jika email confirmation aktif
@@ -116,7 +116,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, onSuccess
         if (data.user) {
           const userEm = data.user.email || cleanEmail;
           localStorage.setItem('qurio_user_email', userEm);
-          onSuccess(userEm);
+          onSuccess(userEm, data.user.id);
           onClose();
         }
       }

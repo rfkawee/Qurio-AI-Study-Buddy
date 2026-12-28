@@ -3,19 +3,27 @@ import type {
   QuizSubmitResponse, ChatMessage, DocumentContentResponse 
 } from '../types';
 import { getMemberId } from './auth';
+import { supabase, isSupabaseConfigured } from './supabase';
 
 const API_BASE = '/api';
 
-function getHeaders(extraHeaders: Record<string, string> = {}): HeadersInit {
-  return {
-    'X-Member-Id': getMemberId(),
-    ...extraHeaders,
-  };
+/**
+ * Header identitas untuk backend. Dengan Supabase, identitas berasal dari access token yang
+ * diverifikasi server; X-Member-Id hanya dipakai untuk mode development tanpa Supabase.
+ */
+async function getHeaders(extraHeaders: Record<string, string> = {}): Promise<HeadersInit> {
+  if (isSupabaseConfigured) {
+    const { data: { session } } = await supabase.auth.getSession();
+    if (session) {
+      return { Authorization: `Bearer ${session.access_token}`, ...extraHeaders };
+    }
+  }
+  return { 'X-Member-Id': getMemberId(), ...extraHeaders };
 }
 
 export async function fetchDocuments(): Promise<DocumentItem[]> {
   const res = await fetch(`${API_BASE}/documents`, {
-    headers: getHeaders(),
+    headers: await getHeaders(),
   });
   if (!res.ok) {
     throw new Error(`Gagal memuat dokumen: ${res.statusText}`);
@@ -30,9 +38,7 @@ export async function uploadDocument(file: File): Promise<DocumentItem> {
 
   const res = await fetch(`${API_BASE}/documents/upload`, {
     method: 'POST',
-    headers: {
-      'X-Member-Id': getMemberId(),
-    },
+    headers: await getHeaders(),
     body: formData,
   });
 
@@ -47,7 +53,7 @@ export async function uploadDocument(file: File): Promise<DocumentItem> {
 export async function addYouTubeReference(url: string): Promise<DocumentItem> {
   const res = await fetch(`${API_BASE}/documents/youtube`, {
     method: 'POST',
-    headers: getHeaders({
+    headers: await getHeaders({
       'Content-Type': 'application/json',
     }),
     body: JSON.stringify({ url }),
@@ -63,7 +69,7 @@ export async function addYouTubeReference(url: string): Promise<DocumentItem> {
 
 export async function fetchDocumentContent(documentId: string): Promise<DocumentContentResponse> {
   const res = await fetch(`${API_BASE}/documents/${documentId}/content`, {
-    headers: getHeaders(),
+    headers: await getHeaders(),
   });
 
   if (!res.ok) {
@@ -77,20 +83,27 @@ export async function fetchDocumentContent(documentId: string): Promise<Document
 export async function deleteDocument(documentId: string): Promise<void> {
   const res = await fetch(`${API_BASE}/documents/${documentId}`, {
     method: 'DELETE',
-    headers: getHeaders(),
+    headers: await getHeaders(),
   });
   if (!res.ok) {
     throw new Error('Gagal menghapus dokumen.');
   }
 }
 
-export function getDocumentPdfUrl(documentId: string): string {
-  return `${API_BASE}/documents/${documentId}/file`;
+export async function fetchDocumentFile(documentId: string): Promise<Blob> {
+  const res = await fetch(`${API_BASE}/documents/${documentId}/file`, {
+    headers: await getHeaders(),
+  });
+  if (!res.ok) {
+    const errorData = await res.json().catch(() => ({}));
+    throw new Error(errorData.detail || 'Gagal memuat berkas PDF.');
+  }
+  return await res.blob();
 }
 
 export async function fetchChatHistory(documentId: string): Promise<ChatMessage[]> {
   const res = await fetch(`${API_BASE}/chat/history?document_id=${encodeURIComponent(documentId)}`, {
-    headers: getHeaders(),
+    headers: await getHeaders(),
   });
   if (!res.ok) {
     return [];
@@ -108,7 +121,7 @@ export async function fetchChatHistory(documentId: string): Promise<ChatMessage[
 export async function clearChatHistory(documentId: string): Promise<void> {
   await fetch(`${API_BASE}/chat/history?document_id=${encodeURIComponent(documentId)}`, {
     method: 'DELETE',
-    headers: getHeaders(),
+    headers: await getHeaders(),
   });
 }
 
@@ -122,7 +135,7 @@ export async function sendChatStreaming(
   try {
     const res = await fetch(`${API_BASE}/chat`, {
       method: 'POST',
-      headers: getHeaders({
+      headers: await getHeaders({
         'Content-Type': 'application/json',
       }),
       body: JSON.stringify({
@@ -183,7 +196,7 @@ export async function fetchExistingSummary(documentId: string): Promise<SummaryD
   try {
     const res = await fetch(`${API_BASE}/summary?document_id=${encodeURIComponent(documentId)}`, {
       method: 'GET',
-      headers: getHeaders(),
+      headers: await getHeaders(),
     });
     if (!res.ok) return null;
     const data = await res.json();
@@ -200,7 +213,7 @@ export async function fetchSummary(
 ): Promise<SummaryData> {
   const res = await fetch(`${API_BASE}/summary`, {
     method: 'POST',
-    headers: getHeaders({ 'Content-Type': 'application/json' }),
+    headers: await getHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify({ document_id: documentId, topic, force_refresh: forceRefresh }),
   });
   if (!res.ok) {
@@ -213,7 +226,7 @@ export async function fetchSummary(
 export async function fetchQuiz(documentId: string, topic: string, numQuestions: number): Promise<QuizGenerateResponse> {
   const res = await fetch(`${API_BASE}/quiz/generate`, {
     method: 'POST',
-    headers: getHeaders({ 'Content-Type': 'application/json' }),
+    headers: await getHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify({
       document_id: documentId,
       topic: topic,
@@ -235,7 +248,7 @@ export async function submitQuizAnswers(
 ): Promise<QuizSubmitResponse> {
   const res = await fetch(`${API_BASE}/quiz/submit`, {
     method: 'POST',
-    headers: getHeaders({ 'Content-Type': 'application/json' }),
+    headers: await getHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify({
       document_id: documentId,
       topic: topic,
