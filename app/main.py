@@ -18,7 +18,8 @@ logging.basicConfig(
 logger = logging.getLogger("qurio")
 
 # Inisialisasi Database
-init_db()
+if settings.AUTO_INIT_DB:
+    init_db()
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):

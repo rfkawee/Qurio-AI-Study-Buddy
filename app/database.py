@@ -2,8 +2,9 @@ import json
 import logging
 from typing import Generator, Optional
 from sqlalchemy import create_engine, text
+from sqlalchemy.pool import NullPool
 from sqlalchemy.orm import declarative_base, sessionmaker, Session
-from app.config import settings
+from app.config import ON_VERCEL, settings
 
 logger = logging.getLogger(__name__)
 
@@ -13,9 +14,15 @@ if database_url.startswith("postgres://"):
     database_url = database_url.replace("postgres://", "postgresql://", 1)
 
 is_postgres = database_url.startswith("postgresql")
+if database_url.startswith("postgresql://"):
+    # Sebut driver secara eksplisit: default SQLAlchemy berubah dari psycopg2 ke psycopg sejak 2.1
+    database_url = database_url.replace("postgresql://", "postgresql+psycopg2://", 1)
 
 # Koneksi Engine
-if is_postgres:
+if is_postgres and ON_VERCEL:
+    # Fungsi serverless: pooling dilakukan oleh Supabase (transaction pooler, port 6543)
+    engine = create_engine(database_url, poolclass=NullPool, connect_args={"sslmode": "require"})
+elif is_postgres:
     engine = create_engine(
         database_url,
         pool_pre_ping=True,

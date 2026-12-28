@@ -22,7 +22,7 @@ import type {
   DocumentItem, ColorTheme, PomodoroMode, 
   PomodoroSettings, SoundscapeType, BookmarkItem 
 } from './types';
-import { fetchDocuments, uploadDocument } from './lib/api';
+import { fetchDocuments, isLoginRequired, uploadDocument } from './lib/api';
 import { supabase, isSupabaseConfigured } from './lib/supabase';
 import { getMemberId, setMemberId, clearMemberId, generateMemberId } from './lib/auth';
 
@@ -285,6 +285,10 @@ export const App: React.FC = () => {
   };
 
   const handleOpenWorkspace = (doc?: DocumentItem) => {
+    if (isLoginRequired && !userEmail) {
+      handleOpenAuth('Silakan masuk terlebih dahulu untuk membuka ruang belajar.');
+      return;
+    }
     if (doc) {
       setActiveDoc(doc);
       setCurrentPage(1);

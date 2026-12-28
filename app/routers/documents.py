@@ -1,113 +1,155 @@
-import os
-import uuid
 import json
 import logging
-from typing import List, Optional
-from fastapi import APIRouter, Depends, UploadFile, File, HTTPException, Header
-from fastapi.responses import FileResponse
+import os
+import tempfile
+import uuid
+from typing import Iterator
+
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import FileResponse, Response, StreamingResponse
 from sqlalchemy.orm import Session
-from app.database import get_db, ensure_user_exists
+
 from app.config import settings
-from app.models.db_models import Document, DocumentChunk
-from app.models.schemas import (
-    DocumentResponse, DocumentListResponse,
-    YouTubeReferenceRequest, DocumentContentResponse, DocumentPageContent
-)
+from app.core import storage
+from app.core.auth import get_current_member_id
 from app.core.document_parser import parse_and_validate_document
+from app.core.ingestion import index_document
+from app.core.ownership import get_owned_document
 from app.core.youtube_parser import (
     extract_youtube_video_id, fetch_youtube_metadata, process_youtube_reference
 )
-from app.core.chunker import process_document_pages
-from app.core.openrouter import get_embedding
-from app.core.auth import get_current_member_id
-from app.core.ownership import get_owned_document
+from app.database import get_db
+from app.models.db_models import Document, DocumentChunk
+from app.models.schemas import (
+    DocumentContentResponse, DocumentListResponse, DocumentPageContent, DocumentResponse,
+    ProcessUploadRequest, UploadUrlRequest, UploadUrlResponse, YouTubeReferenceRequest
+)
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/documents", tags=["Documents"])
 
-SUPPORTED_EXTENSIONS = {".pdf", ".docx", ".doc", ".pptx", ".ppt", ".txt", ".md"}
+MEDIA_TYPES = {
+    ".pdf": "application/pdf",
+    ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    ".doc": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    ".ppt": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    ".txt": "text/plain; charset=utf-8",
+    ".md": "text/plain; charset=utf-8",
+}
 
-@router.post("/upload", response_model=DocumentResponse)
-async def upload_document(
-    file: UploadFile = File(...),
-    db: Session = Depends(get_db),
-    member_id: str = Depends(get_current_member_id)
-):
-    """Unggah dan indeks berkas materi pembelajaran (PDF, Word, PPTX, TXT - maks 5 MB, tanpa batasan halaman)."""
-    ext = os.path.splitext(file.filename)[1].lower()
-    if ext not in SUPPORTED_EXTENSIONS:
+
+def _supported_extension(filename: str) -> str:
+    ext = os.path.splitext(filename)[1].lower()
+    if ext not in MEDIA_TYPES:
         raise HTTPException(
             status_code=400,
             detail=f"Format berkas '{ext}' tidak didukung. Format yang diterima: PDF, Word (.docx), PowerPoint (.pptx), dan Catatan (.txt, .md)"
         )
+    return ext
 
-    doc_id = str(uuid.uuid4())
-    saved_filename = f"{doc_id}{ext}"
-    file_path = os.path.join(settings.UPLOAD_DIR, saved_filename)
-    cache_path = os.path.join(settings.UPLOAD_DIR, f"{doc_id}_content.json")
 
+def _index_file(
+    db: Session, *, document_id: str, member_id: str, filename: str, local_path: str, stored_path: str
+) -> Document:
+    """Mengekstrak berkas di local_path lalu menyimpannya dengan rujukan stored_path."""
     try:
-        # Simpan file sementara ke disk
-        with open(file_path, "wb") as f:
-            content = await file.read()
-            f.write(content)
-
-        # 1. Validasi & Ekstraksi Berkas Multi-Format
-        pages_data, topics, file_size_bytes, page_count, source_type = parse_and_validate_document(
-            file_path, file.filename
-        )
-
-        # Simpan cache halaman untuk Content Reader panel di frontend
-        with open(cache_path, "w", encoding="utf-8") as f:
-            json.dump(pages_data, f, ensure_ascii=False)
-
-        # 2. Simpan Entitas Document ke DB
-        ensure_user_exists(db, member_id)
-        doc_entry = Document(
-            id=doc_id,
-            user_id=member_id,
-            filename=file.filename,
-            file_path=file_path,
+        pages, topics, file_size_bytes, page_count, source_type = parse_and_validate_document(local_path, filename)
+        return index_document(
+            db,
+            document_id=document_id,
+            member_id=member_id,
+            filename=filename,
+            file_path=stored_path,
             file_size_bytes=file_size_bytes,
             page_count=page_count,
             source_type=source_type,
-            topics=topics
+            topics=topics,
+            pages=pages,
         )
-        db.add(doc_entry)
-        db.commit()
-
-        # 3. Chunking & Simpan Embedding
-        chunks_data = process_document_pages(pages_data)
-        for c in chunks_data:
-            emb = get_embedding(c["content"])
-            chunk_entry = DocumentChunk(
-                id=str(uuid.uuid4()),
-                document_id=doc_id,
-                chunk_index=c["chunk_index"],
-                page_number=c["page_number"],
-                content=c["content"],
-                embedding=emb
-            )
-            db.add(chunk_entry)
-
-        db.commit()
-        db.refresh(doc_entry)
-        logger.info(f"Dokumen '{file.filename}' ({source_type}) berhasil diindeks: {len(chunks_data)} chunks, {page_count} halaman.")
-        return doc_entry
-
-    except HTTPException as he:
-        if os.path.exists(file_path):
-            os.remove(file_path)
-        if os.path.exists(cache_path):
-            os.remove(cache_path)
-        raise he
+    except HTTPException:
+        raise
     except Exception as e:
-        logger.error(f"Gagal memproses dokumen upload: {e}")
+        logger.exception("Gagal memproses dokumen.")
+        raise HTTPException(status_code=500, detail="Kesalahan sistem saat memproses berkas.") from e
+
+
+@router.post("/upload", response_model=DocumentResponse)
+def upload_document(
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    member_id: str = Depends(get_current_member_id)
+) -> Document:
+    """Unggah langsung ke folder lokal server (maks 5 MB). Dengan Supabase Storage gunakan /upload-url."""
+    if storage.uses_supabase_storage():
+        raise HTTPException(status_code=400, detail="Server ini menerima berkas lewat /api/documents/upload-url.")
+
+    filename = file.filename or ""
+    document_id = str(uuid.uuid4())
+    file_path = os.path.join(settings.UPLOAD_DIR, f"{document_id}{_supported_extension(filename)}")
+    try:
+        with open(file_path, "wb") as f:
+            f.write(file.file.read())
+        return _index_file(
+            db, document_id=document_id, member_id=member_id, filename=filename,
+            local_path=file_path, stored_path=file_path
+        )
+    except Exception:
         if os.path.exists(file_path):
             os.remove(file_path)
-        if os.path.exists(cache_path):
-            os.remove(cache_path)
-        raise HTTPException(status_code=500, detail=f"Kesalahan sistem saat memproses berkas: {str(e)}")
+        raise
+
+
+@router.post("/upload-url", response_model=UploadUrlResponse)
+def create_upload_url(
+    req: UploadUrlRequest,
+    member_id: str = Depends(get_current_member_id)
+) -> UploadUrlResponse:
+    """Izin unggah langsung dari browser ke Supabase Storage, dilanjutkan dengan /process."""
+    ext = _supported_extension(req.filename)
+    if req.file_size_bytes > storage.max_file_bytes():
+        raise storage.file_too_large()
+
+    document_id = str(uuid.uuid4())
+    if not storage.uses_supabase_storage():
+        return UploadUrlResponse(document_id=document_id)
+    path = storage.object_path(member_id, document_id, ext)
+    return UploadUrlResponse(document_id=document_id, path=path, token=storage.create_upload_token(path))
+
+
+@router.post("/process", response_model=DocumentResponse)
+def process_uploaded_document(
+    req: ProcessUploadRequest,
+    db: Session = Depends(get_db),
+    member_id: str = Depends(get_current_member_id)
+) -> Document:
+    """Mengekstrak dan mengindeks berkas yang sudah diunggah browser ke Supabase Storage."""
+    if not storage.uses_supabase_storage():
+        raise HTTPException(status_code=400, detail="Server ini memakai penyimpanan lokal.")
+
+    document_id = str(req.document_id)
+    ext = _supported_extension(req.filename)
+    if db.get(Document, document_id):
+        get_owned_document(db, document_id, member_id)
+        raise HTTPException(status_code=400, detail="Berkas ini sudah diproses.")
+
+    path = storage.object_path(member_id, document_id, ext)
+    try:
+        data = storage.download(path)
+        if data is None:
+            raise HTTPException(status_code=404, detail="Berkas yang diunggah tidak ditemukan.")
+        with tempfile.NamedTemporaryFile(suffix=ext) as tmp:
+            tmp.write(data)
+            tmp.flush()
+            return _index_file(
+                db, document_id=document_id, member_id=member_id, filename=req.filename,
+                local_path=tmp.name, stored_path=path
+            )
+    except HTTPException as e:
+        if e.status_code != 404:
+            storage.delete(path)
+        raise
 
 
 @router.post("/youtube", response_model=DocumentResponse)
@@ -115,7 +157,7 @@ async def add_youtube_reference(
     req: YouTubeReferenceRequest,
     db: Session = Depends(get_db),
     member_id: str = Depends(get_current_member_id)
-):
+) -> Document:
     """Menambahkan referensi video YouTube, mengekstrak transkrip teks, dan mengindeks ke RAG."""
     video_id = extract_youtube_video_id(req.url)
     if not video_id:
@@ -124,65 +166,30 @@ async def add_youtube_reference(
             detail="Tautan YouTube tidak valid. Mohon periksa kembali link video YouTube yang Anda masukkan."
         )
 
-    doc_id = str(uuid.uuid4())
-    cache_path = os.path.join(settings.UPLOAD_DIR, f"{doc_id}_content.json")
+    metadata = await fetch_youtube_metadata(video_id)
 
-    try:
-        # 1. Ambil metadata video (judul, channel, thumbnail)
-        metadata = await fetch_youtube_metadata(video_id)
-        video_title = metadata.get("title", f"Video YouTube ({video_id})")
-        display_name = f"[YouTube] {video_title}"
-
-        # 2. Ambil dan proses transkrip ke segmen bertimestamp
-        pages_data, topics, page_count = process_youtube_reference(video_id, metadata)
-
-        # Simpan cache transkrip terstruktur untuk viewer
-        with open(cache_path, "w", encoding="utf-8") as f:
-            json.dump(pages_data, f, ensure_ascii=False)
-
-        # 3. Simpan Entitas Document ke DB
-        ensure_user_exists(db, member_id)
-        doc_entry = Document(
-            id=doc_id,
-            user_id=member_id,
-            filename=display_name,
+    def ingest() -> Document:
+        pages, topics, page_count = process_youtube_reference(video_id, metadata)
+        return index_document(
+            db,
+            document_id=str(uuid.uuid4()),
+            member_id=member_id,
+            filename=f"[YouTube] {metadata['title']}"[:255],
             file_path=f"https://www.youtube.com/watch?v={video_id}",
             file_size_bytes=0,
             page_count=page_count,
             source_type="youtube",
-            topics=topics
+            topics=topics,
+            pages=pages,
         )
-        db.add(doc_entry)
-        db.commit()
 
-        # 4. Chunking & Simpan Embedding
-        chunks_data = process_document_pages(pages_data)
-        for c in chunks_data:
-            emb = get_embedding(c["content"])
-            chunk_entry = DocumentChunk(
-                id=str(uuid.uuid4()),
-                document_id=doc_id,
-                chunk_index=c["chunk_index"],
-                page_number=c["page_number"],
-                content=c["content"],
-                embedding=emb
-            )
-            db.add(chunk_entry)
-
-        db.commit()
-        db.refresh(doc_entry)
-        logger.info(f"Video YouTube '{video_title}' berhasil diindeks: {len(chunks_data)} chunks, {page_count} segmen waktu.")
-        return doc_entry
-
-    except HTTPException as he:
-        if os.path.exists(cache_path):
-            os.remove(cache_path)
-        raise he
+    try:
+        return await run_in_threadpool(ingest)
+    except HTTPException:
+        raise
     except Exception as e:
-        logger.error(f"Gagal memproses video YouTube: {e}")
-        if os.path.exists(cache_path):
-            os.remove(cache_path)
-        raise HTTPException(status_code=500, detail=f"Gagal memproses materi YouTube: {str(e)}")
+        logger.exception("Gagal memproses video YouTube.")
+        raise HTTPException(status_code=500, detail="Gagal memproses materi YouTube.") from e
 
 
 @router.get("", response_model=DocumentListResponse)
@@ -207,9 +214,10 @@ def get_document_content(
         raise HTTPException(status_code=404, detail="Materi pembelajaran tidak ditemukan.")
 
     cache_path = os.path.join(settings.UPLOAD_DIR, f"{document_id}_content.json")
-    pages = []
+    pages = [DocumentPageContent(**p) for p in doc.content.pages] if doc.content else []
 
-    if os.path.exists(cache_path):
+    # Dokumen lokal lama menyimpan isinya di berkas JSON
+    if not pages and os.path.exists(cache_path):
         try:
             with open(cache_path, "r", encoding="utf-8") as f:
                 pages_data = json.load(f)
@@ -246,32 +254,31 @@ def get_document_content(
     )
 
 
-@router.get("/{document_id}/file")
+@router.get("/{document_id}/file", response_model=None)
 def get_document_file(
     document_id: str,
     db: Session = Depends(get_db),
     member_id: str = Depends(get_current_member_id)
-):
+) -> Response:
     """Streaming file asli untuk ditampilkan pada In-App Viewer."""
     doc = get_owned_document(db, document_id, member_id)
-    if not os.path.exists(doc.file_path):
-        raise HTTPException(status_code=404, detail="Berkas tidak ditemukan di server.")
-    
-    media_type = "application/pdf"
-    ext = os.path.splitext(doc.filename)[1].lower()
-    if ext in [".docx", ".doc"]:
-        media_type = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-    elif ext in [".pptx", ".ppt"]:
-        media_type = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
-    elif ext in [".txt", ".md"]:
-        media_type = "text/plain; charset=utf-8"
+    media_type = MEDIA_TYPES.get(os.path.splitext(doc.filename)[1].lower(), "application/octet-stream")
 
-    return FileResponse(
-        doc.file_path,
-        media_type=media_type,
-        filename=doc.filename,
-        headers={"Content-Disposition": f"inline; filename={doc.filename}"}
-    )
+    if storage.uses_supabase_storage() and doc.source_type != "youtube":
+        data = storage.download(doc.file_path)
+        if data is not None:
+            # Harus streaming: respons biasa di Vercel dibatasi 4,5 MB
+            return StreamingResponse(_iter_parts(data), media_type=media_type)
+    elif os.path.exists(doc.file_path):
+        return FileResponse(
+            doc.file_path, media_type=media_type, filename=doc.filename, content_disposition_type="inline"
+        )
+    raise HTTPException(status_code=404, detail="Berkas tidak ditemukan di server.")
+
+
+def _iter_parts(data: bytes, size: int = 256 * 1024) -> Iterator[bytes]:
+    for start in range(0, len(data), size):
+        yield data[start:start + size]
 
 
 @router.delete("/{document_id}")
@@ -285,20 +292,18 @@ def delete_document(
     if not doc:
         raise HTTPException(status_code=404, detail="Dokumen tidak ditemukan atau bukan milik Anda.")
 
-    if os.path.exists(doc.file_path):
-        try:
-            os.remove(doc.file_path)
-        except Exception as e:
-            logger.warning(f"Gagal menghapus file fisik: {e}")
-
-    cache_path = os.path.join(settings.UPLOAD_DIR, f"{document_id}_content.json")
-    if os.path.exists(cache_path):
-        try:
-            os.remove(cache_path)
-        except Exception:
-            pass
-
+    file_path, is_youtube = doc.file_path, doc.source_type == "youtube"
     db.delete(doc)
     db.commit()
-    return {"message": "Dokumen berhasil dihapus."}
 
+    if storage.uses_supabase_storage():
+        if not is_youtube:
+            storage.delete(file_path)
+    else:
+        for path in (file_path, os.path.join(settings.UPLOAD_DIR, f"{document_id}_content.json")):
+            if os.path.exists(path):
+                try:
+                    os.remove(path)
+                except OSError as e:
+                    logger.warning(f"Gagal menghapus file fisik {path}: {e}")
+    return {"message": "Dokumen berhasil dihapus."}

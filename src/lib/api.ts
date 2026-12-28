@@ -1,11 +1,15 @@
 import type { 
   DocumentItem, SummaryData, QuizGenerateResponse, QuizQuestion, 
-  QuizSubmitResponse, ChatMessage, DocumentContentResponse 
+  QuizSubmitResponse, ChatMessage, DocumentContentResponse, UploadTicket
 } from '../types';
 import { getMemberId } from './auth';
 import { supabase, isSupabaseConfigured } from './supabase';
 
 const API_BASE = '/api';
+const STORAGE_BUCKET = 'documents';
+
+/** Versi online mewajibkan login; akun tamu bersama hanya ada saat development. */
+export const isLoginRequired = import.meta.env.PROD && isSupabaseConfigured;
 
 /**
  * Header identitas untuk backend. Dengan Supabase, identitas berasal dari access token yang
@@ -21,10 +25,19 @@ async function getHeaders(extraHeaders: Record<string, string> = {}): Promise<He
   return { 'X-Member-Id': getMemberId(), ...extraHeaders };
 }
 
+async function readErrorDetail(res: Response, fallback: string): Promise<string> {
+  const data: { detail?: unknown } = await res.json().catch(() => ({}));
+  return typeof data.detail === 'string' ? data.detail : `${fallback}: HTTP ${res.status}`;
+}
+
 export async function fetchDocuments(): Promise<DocumentItem[]> {
   const res = await fetch(`${API_BASE}/documents`, {
     headers: await getHeaders(),
   });
+  if (res.status === 401) {
+    // Pengunjung yang belum login di versi online tidak memiliki dokumen
+    return [];
+  }
   if (!res.ok) {
     throw new Error(`Gagal memuat dokumen: ${res.statusText}`);
   }
@@ -32,21 +45,47 @@ export async function fetchDocuments(): Promise<DocumentItem[]> {
   return data.documents || [];
 }
 
+/**
+ * Mengunggah materi. Di server dengan Supabase Storage berkas dikirim langsung dari browser
+ * (body lewat Vercel dibatasi 4,5 MB); server lokal menerimanya lewat /documents/upload.
+ */
 export async function uploadDocument(file: File): Promise<DocumentItem> {
-  const formData = new FormData();
-  formData.append('file', file);
-
-  const res = await fetch(`${API_BASE}/documents/upload`, {
+  const ticketRes = await fetch(`${API_BASE}/documents/upload-url`, {
     method: 'POST',
-    headers: await getHeaders(),
-    body: formData,
+    headers: await getHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify({ filename: file.name, file_size_bytes: file.size }),
   });
+  if (!ticketRes.ok) {
+    throw new Error(await readErrorDetail(ticketRes, 'Upload gagal'));
+  }
+  const ticket: UploadTicket = await ticketRes.json();
 
-  if (!res.ok) {
-    const errorData = await res.json().catch(() => ({}));
-    throw new Error(errorData.detail || `Upload gagal: HTTP ${res.status}`);
+  let res: Response;
+  if (ticket.path && ticket.token) {
+    const { error } = await supabase.storage
+      .from(STORAGE_BUCKET)
+      .uploadToSignedUrl(ticket.path, ticket.token, file);
+    if (error) {
+      throw new Error(`Upload gagal: ${error.message}`);
+    }
+    res = await fetch(`${API_BASE}/documents/process`, {
+      method: 'POST',
+      headers: await getHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ document_id: ticket.document_id, filename: file.name }),
+    });
+  } else {
+    const formData = new FormData();
+    formData.append('file', file);
+    res = await fetch(`${API_BASE}/documents/upload`, {
+      method: 'POST',
+      headers: await getHeaders(),
+      body: formData,
+    });
   }
 
+  if (!res.ok) {
+    throw new Error(await readErrorDetail(res, 'Upload gagal'));
+  }
   return await res.json();
 }
 
@@ -172,6 +211,10 @@ export async function sendChatStreaming(
         if (line.startsWith('data: ')) {
           try {
             const json = JSON.parse(line.substring(6));
+            if (json.error) {
+              onError(json.error);
+              return;
+            }
             if (json.token) {
               onToken(json.token);
             }

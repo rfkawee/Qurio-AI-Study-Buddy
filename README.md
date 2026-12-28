@@ -88,7 +88,7 @@ User (Student / Learner)
 3. **Install dependencies:**
    ```bash
    # Python dependencies
-   pip install -r requirements.txt
+   pip install -r requirements-dev.txt
 
    # Node.js dependencies
    npm install
@@ -111,6 +111,12 @@ User (Student / Learner)
 5. **Access the web app:**
    - Frontend UI: `http://localhost:5173`
    - Backend API Docs: `http://127.0.0.1:8000/docs`
+
+---
+
+## Deployment
+
+See [docs/DEPLOY.md](docs/DEPLOY.md) for a step-by-step guide (in Indonesian) to deploying on Vercel and Supabase for free.
 
 ---
 
