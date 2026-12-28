@@ -62,13 +62,14 @@ Buka **Authentication → URL Configuration**, isi **Site URL** dengan alamat Ve
 
 ## 5. Periksa
 
-1. `https://nama-proyek.vercel.app/api/health` menampilkan `"status":"healthy"` dan `"environment":"production"`.
+1. Buka `https://nama-proyek.vercel.app/api/health?check=1`. Bagian `checks` memeriksa konfigurasi, database, login, dan penyimpanan; semuanya harus `ok`. Jika tidak, pesannya menyebut variabel yang perlu diperbaiki (tanpa menampilkan isinya).
+   Halaman itu juga menampilkan `"status":"healthy"` dan `"environment":"production"`.
 2. Daftar, unggah PDF, buka halamannya, ajukan pertanyaan, buat ringkasan dan kuis.
 3. Muat ulang halaman: dokumen harus tetap ada.
 
 | Gejala | Penyebab umum |
 |---|---|
-| `/api/health` gagal dibuka | Lihat **Logs** di Vercel; biasanya `DATABASE_URL` kosong atau salah format |
+| "Backend gagal menyala" atau "Database sedang bermasalah" | Buka `/api/health?check=1` dan ikuti pesannya; biasanya `DATABASE_URL` |
 | "Autentikasi diperlukan" setelah login | `SUPABASE_*` berbeda dengan `VITE_SUPABASE_*`, atau belum redeploy |
 | "Penyimpanan berkas sedang bermasalah" | `supabase_storage.sql` belum dijalankan, atau kunci rahasia salah |
 | "Layanan AI sedang tidak tersedia" | Jatah harian OpenRouter habis atau API key salah |

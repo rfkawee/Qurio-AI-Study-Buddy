@@ -38,9 +38,13 @@ class FakeStorage:
                     self._reply(200, f'{{"url":"/object/upload/sign/documents/{key}?token=tok-1"}}'.encode())
 
             def do_GET(self) -> None:
-                if self._authorized():
+                if self.path == "/storage/v1/bucket/documents" and self._authorized():
+                    self._reply(200, b'{"id":"documents","public":false}')
+                elif self.path.startswith("/storage/v1/object/") and self._authorized():
                     data = fake.objects.get(self._key())
                     self._reply(400 if data is None else 200, data or b"{}")
+                elif not self.path.startswith("/storage/"):
+                    self._reply(404)
 
             def do_DELETE(self) -> None:
                 if self._authorized():

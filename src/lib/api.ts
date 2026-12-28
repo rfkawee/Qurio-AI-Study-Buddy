@@ -39,7 +39,7 @@ export async function fetchDocuments(): Promise<DocumentItem[]> {
     return [];
   }
   if (!res.ok) {
-    throw new Error(`Gagal memuat dokumen: ${res.statusText}`);
+    throw new Error(await readErrorDetail(res, 'Gagal memuat dokumen'));
   }
   const data = await res.json();
   return data.documents || [];
