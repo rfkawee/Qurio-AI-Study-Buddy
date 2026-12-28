@@ -47,6 +47,22 @@ def _headers() -> dict[str, str]:
     return {"apikey": key, "Authorization": f"Bearer {key}"}
 
 
+def check_bucket() -> str:
+    """'ok' jika bucket dapat diakses, atau penjelasan masalahnya."""
+    try:
+        res = httpx.get(f"{settings.SUPABASE_URL.rstrip('/')}/storage/v1/bucket/{BUCKET}",
+                        headers=_headers(), timeout=STORAGE_TIMEOUT_SECONDS)
+    except (httpx.HTTPError, httpx.InvalidURL) as e:
+        logger.error(f"Pemeriksaan Supabase Storage gagal: {e}")
+        return "Supabase Storage tidak dapat dihubungi. Periksa SUPABASE_URL."
+    if res.status_code == 200:
+        return "ok"
+    logger.error(f"Pemeriksaan Supabase Storage merespons HTTP {res.status_code}: {res.text[:200]}")
+    if "not found" in res.text.lower():
+        return f"Bucket '{BUCKET}' belum ada. Jalankan migrations/supabase_storage.sql di Supabase."
+    return f"Akses ditolak (HTTP {res.status_code}). Periksa SUPABASE_SERVICE_ROLE_KEY."
+
+
 def create_upload_token(path: str) -> str:
     """Token sekali pakai agar browser dapat mengunggah langsung ke Storage."""
     try:

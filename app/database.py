@@ -18,10 +18,13 @@ if database_url.startswith("postgresql://"):
     # Sebut driver secara eksplisit: default SQLAlchemy berubah dari psycopg2 ke psycopg sejak 2.1
     database_url = database_url.replace("postgresql://", "postgresql+psycopg2://", 1)
 
+if ON_VERCEL and not is_postgres:
+    raise RuntimeError("DATABASE_URL di Vercel harus berupa alamat PostgreSQL.")
+
 # Koneksi Engine
 if is_postgres and ON_VERCEL:
     # Fungsi serverless: pooling dilakukan oleh Supabase (transaction pooler, port 6543)
-    engine = create_engine(database_url, poolclass=NullPool, connect_args={"sslmode": "require"})
+    engine = create_engine(database_url, poolclass=NullPool, connect_args={"sslmode": "require", "connect_timeout": 10})
 elif is_postgres:
     engine = create_engine(
         database_url,

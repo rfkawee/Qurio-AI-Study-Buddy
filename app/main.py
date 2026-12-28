@@ -1,12 +1,16 @@
 import os
 import logging
 from contextlib import asynccontextmanager
-from fastapi import FastAPI
+from typing import Any, Dict
+
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import JSONResponse
+from sqlalchemy.exc import OperationalError, ProgrammingError
 
 from app.config import settings
+from app.core.health import run_checks
 from app.database import init_db
 from app.routers import documents, chat, summary, quiz, study_tools
 
@@ -50,15 +54,28 @@ app.include_router(summary.router)
 app.include_router(quiz.router)
 app.include_router(study_tools.router)
 
+@app.exception_handler(OperationalError)
+@app.exception_handler(ProgrammingError)
+async def database_error(request: Request, exc: Exception) -> JSONResponse:
+    logger.error(f"Database gagal pada {request.method} {request.url.path}", exc_info=exc)
+    return JSONResponse(
+        status_code=500,
+        content={"detail": "Database sedang bermasalah. Buka /api/health?check=1 untuk melihat penyebabnya."},
+    )
+
+
 @app.get("/api/health", tags=["Health"])
-def health_check():
-    """Health check endpoint untuk verifikasi status backend."""
-    return {
+def health_check(check: bool = False) -> Dict[str, Any]:
+    """Status backend. Dengan ?check=1, database, login, dan penyimpanan ikut diperiksa."""
+    result: Dict[str, Any] = {
         "status": "healthy",
         "app": settings.APP_NAME,
         "version": settings.APP_VERSION,
         "environment": settings.APP_ENV
     }
+    if check:
+        result["checks"] = run_checks()
+    return result
 
 # Sajikan Frontend build jika tersedia (production mode)
 frontend_dist = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "dist"))

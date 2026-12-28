@@ -1,8 +1,11 @@
 import os
+import re
 from typing import Literal, Optional
 from pathlib import Path
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from dotenv import load_dotenv
+
+from app.core.diagnostics import clean
 
 # Cari file .env di root
 env_path = Path(__file__).resolve().parent.parent / ".env"
@@ -13,6 +16,37 @@ else:
 
 # Vercel mengisi variabel VERCEL=1. Di sana defaultnya production, tanpa disk tetap.
 ON_VERCEL = bool(os.getenv("VERCEL"))
+
+# Variabel yang boleh sengaja dikosongkan
+BLANK_ALLOWED = {"EMBEDDING_MODEL"}
+
+
+def _normalize_env(names: list[str]) -> None:
+    """Merapikan nilai hasil salin-tempel: kutip dan spasi dibuang, nilai kosong memakai default."""
+    for name in names:
+        if name not in os.environ:
+            continue
+        value = clean(os.environ[name])
+        if name == "SUPABASE_URL":
+            value = re.sub(r"/(rest|auth|storage)/v1.*$", "", value).rstrip("/")
+            if value.endswith(".supabase.co") and "://" not in value:
+                value = f"https://{value}"
+        if value or name in BLANK_ALLOWED:
+            os.environ[name] = value
+        else:
+            del os.environ[name]
+    if ON_VERCEL:
+        # Nilai lokal dari .env.example tidak berlaku di Vercel: disk hanya-baca, dan mode
+        # development akan membuka akun tamu bersama untuk publik.
+        os.environ["APP_ENV"] = "production"
+        os.environ["STORAGE_BACKEND"] = "supabase"
+
+
+_normalize_env([
+    "APP_ENV", "OPENROUTER_API_KEY", "OPENROUTER_MODEL", "EMBEDDING_MODEL", "EMBEDDING_ALLOW_TRUNCATION",
+    "DATABASE_URL", "AUTO_INIT_DB", "SUPABASE_URL", "SUPABASE_ANON_KEY", "SUPABASE_SERVICE_ROLE_KEY",
+    "MAX_FILE_SIZE_MB", "UPLOAD_DIR", "STORAGE_BACKEND",
+])
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(case_sensitive=True, extra="ignore")
