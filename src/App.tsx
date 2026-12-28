@@ -165,6 +165,13 @@ export const App: React.FC = () => {
             setMemberIdState(newMemberId);
             localStorage.setItem('qurio_user_email', email);
             loadDocuments();
+          } else if (!error && getMemberId() !== 'MBR-GUEST') {
+            // Sesi Supabase sudah berakhir: hapus identitas lama yang tersisa di localStorage
+            clearMemberId();
+            setMemberIdState('MBR-GUEST');
+            setUserEmail(null);
+            localStorage.removeItem('qurio_user_email');
+            loadDocuments();
           }
         } catch (err) {
           console.error('Failed to init auth session:', err);
@@ -239,8 +246,8 @@ export const App: React.FC = () => {
     setIsAuthOpen(true);
   };
 
-  const handleAuthSuccess = async (email: string) => {
-    const newMemberId = generateMemberId(email);
+  const handleAuthSuccess = async (email: string, supabaseUid?: string) => {
+    const newMemberId = generateMemberId(email, supabaseUid);
     setUserEmail(email);
     setMemberId(newMemberId);
     setMemberIdState(newMemberId);

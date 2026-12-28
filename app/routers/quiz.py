@@ -3,7 +3,7 @@ import logging
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 from app.database import get_db
-from app.models.db_models import Document, DocumentChunk, QuizResult
+from app.models.db_models import DocumentChunk, QuizResult
 from app.models.schemas import (
     QuizGenerateRequest, QuizGenerateResponse,
     QuizSubmitRequest, QuizSubmitResponse, QuestionResultDetail,
@@ -12,16 +12,19 @@ from app.models.schemas import (
 from app.core.openrouter import generate_structured_quiz
 from app.core.rag import retrieve_relevant_chunks
 from app.core.auth import get_current_member_id
+from app.core.ownership import get_owned_document
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/quiz", tags=["Quiz"])
 
 @router.post("/generate", response_model=QuizGenerateResponse)
-def generate_quiz(req: QuizGenerateRequest, db: Session = Depends(get_db)):
+def generate_quiz(
+    req: QuizGenerateRequest,
+    db: Session = Depends(get_db),
+    member_id: str = Depends(get_current_member_id)
+):
     """Membuat soal kuis pilihan ganda berdasarkan topik dan jumlah soal yang dipilih."""
-    doc = db.query(Document).filter(Document.id == req.document_id).first()
-    if not doc:
-        raise HTTPException(status_code=404, detail="Dokumen tidak ditemukan.")
+    doc = get_owned_document(db, req.document_id, member_id)
 
     # Ambil chunks relevan dengan topik
     search_query = req.topic if req.topic and req.topic != "Semua Bagian Dokumen" else doc.filename
@@ -52,6 +55,7 @@ def submit_quiz(
     Mengevaluasi seluruh jawaban kuis yang disubmit serentak oleh siswa,
     menghitung skor persentase, dan menyimpan riwayat kuis per member_id.
     """
+    get_owned_document(db, req.document_id, member_id)
     user_answer_map = {a.question_id: a.user_answer for a in req.answers}
     
     correct_count = 0

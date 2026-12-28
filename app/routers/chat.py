@@ -5,11 +5,12 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 from app.database import get_db, SessionLocal
-from app.models.db_models import Document, ChatMessage
+from app.models.db_models import ChatMessage
 from app.models.schemas import ChatRequest, ChatResponse, ChatMessageResponse
 from app.core.rag import retrieve_relevant_chunks
 from app.core.openrouter import generate_chat_stream
 from app.core.auth import get_current_member_id
+from app.core.ownership import get_owned_document
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/chat", tags=["Chat"])
@@ -24,9 +25,7 @@ async def chat_rag(
     Endpoint Tanya Jawab RAG dengan streaming Server-Sent Events (SSE).
     Menyimpan pesan pengguna dan respons asisten ke database per member_id.
     """
-    doc = db.query(Document).filter(Document.id == req.document_id).first()
-    if not doc:
-        raise HTTPException(status_code=404, detail="Dokumen materi tidak ditemukan.")
+    doc = get_owned_document(db, req.document_id, member_id)
 
     # 1. Semantic Retrieval Top-4 Chunks
     relevant_chunks = retrieve_relevant_chunks(db, req.document_id, req.question, top_k=4)

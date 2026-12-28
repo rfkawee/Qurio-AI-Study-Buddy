@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { ChevronLeft, ChevronRight, ExternalLink, ZoomIn, ZoomOut, FileText, Bookmark, Plus } from 'lucide-react';
 import type { DocumentItem } from '../types';
-import { getDocumentPdfUrl } from '../lib/api';
+import { fetchDocumentFile } from '../lib/api';
 import { ContentReaderPanel } from './ContentReaderPanel';
 
 interface PDFViewerPanelProps {
@@ -31,6 +31,40 @@ export const PDFViewerPanel: React.FC<PDFViewerPanelProps> = ({
     return () => clearTimeout(timer);
   }, [currentPage]);
 
+  // Jika bukan berkas PDF (misal: YouTube, DOCX, PPTX, TXT), gunakan ContentReaderPanel ringan
+  const isNonPdf = document !== null && (
+    (document.source_type && document.source_type !== 'pdf') || !document.filename.toLowerCase().endsWith('.pdf')
+  );
+  const pdfDocumentId = document && !isNonPdf ? document.id : null;
+
+  // iframe tidak dapat mengirim header Authorization, jadi berkas diambil lewat fetch lalu ditampilkan sebagai blob
+  const [pdfUrl, setPdfUrl] = useState<string | null>(null);
+  const [pdfError, setPdfError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setPdfUrl(null);
+    setPdfError(null);
+    if (!pdfDocumentId) return;
+
+    let cancelled = false;
+    let objectUrl: string | null = null;
+    fetchDocumentFile(pdfDocumentId)
+      .then((blob) => {
+        if (cancelled) return;
+        objectUrl = URL.createObjectURL(blob);
+        setPdfUrl(objectUrl);
+      })
+      .catch((err: unknown) => {
+        console.error('Error fetching PDF file:', err);
+        if (!cancelled) setPdfError(err instanceof Error ? err.message : 'Gagal memuat berkas PDF.');
+      });
+
+    return () => {
+      cancelled = true;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [pdfDocumentId]);
+
   if (!document) {
     return (
       <div className="h-full flex flex-col items-center justify-center p-8 text-center bg-[#F5F7FB]">
@@ -45,8 +79,6 @@ export const PDFViewerPanel: React.FC<PDFViewerPanelProps> = ({
     );
   }
 
-  // Jika bukan berkas PDF (misal: YouTube, DOCX, PPTX, TXT), gunakan ContentReaderPanel ringan
-  const isNonPdf = (document.source_type && document.source_type !== 'pdf') || !document.filename.toLowerCase().endsWith('.pdf');
   if (isNonPdf) {
     return (
       <ContentReaderPanel
@@ -60,7 +92,6 @@ export const PDFViewerPanel: React.FC<PDFViewerPanelProps> = ({
     );
   }
 
-  const pdfUrl = getDocumentPdfUrl(document.id);
   const totalPages = document.page_count;
 
   const handlePrevPage = () => {
@@ -154,7 +185,7 @@ export const PDFViewerPanel: React.FC<PDFViewerPanelProps> = ({
           </button>
 
           <a
-            href={pdfUrl}
+            href={pdfUrl ?? undefined}
             target="_blank"
             rel="noopener noreferrer"
             className="p-1 ml-0.5 rounded text-slate-400 hover:text-slate-900 hover:bg-slate-100 transition-colors cursor-pointer"
@@ -196,12 +227,18 @@ export const PDFViewerPanel: React.FC<PDFViewerPanelProps> = ({
 
       {/* Frame PDF Asli */}
       <div className="flex-1 w-full h-full bg-slate-200/50 overflow-hidden relative">
-        <iframe
-          key={`${document.id}-page-${currentPage}-${zoomLevel}`}
-          src={`${pdfUrl}#page=${currentPage}&zoom=${zoomLevel}`}
-          className="w-full h-full border-none"
-          title="Pratinjau PDF Asli"
-        />
+        {pdfUrl ? (
+          <iframe
+            key={`${document.id}-page-${currentPage}-${zoomLevel}`}
+            src={`${pdfUrl}#page=${currentPage}&zoom=${zoomLevel}`}
+            className="w-full h-full border-none"
+            title="Pratinjau PDF Asli"
+          />
+        ) : (
+          <div className="h-full flex items-center justify-center p-6 text-center text-xs text-[#7487a3]" role="status">
+            {pdfError ?? 'Memuat PDF...'}
+          </div>
+        )}
       </div>
     </div>
   );

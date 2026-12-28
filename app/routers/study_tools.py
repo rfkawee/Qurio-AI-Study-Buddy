@@ -7,7 +7,8 @@ from sqlalchemy.orm import Session
 
 from app.database import get_db, ensure_user_exists
 from app.core.auth import get_current_member_id
-from app.models.db_models import Bookmark, StudyNote, User, Document
+from app.core.ownership import get_owned_document
+from app.models.db_models import Bookmark, StudyNote, User
 from app.models.schemas import (
     BookmarkCreate, BookmarkResponse,
     StudyNoteSave, StudyNoteResponse,
@@ -43,10 +44,8 @@ def create_bookmark(
     """Menyimpan penanda (bookmark) atau sorotan teks baru."""
     ensure_user_exists(db, member_id)
     
-    # Validasi keberadaan dokumen
-    doc = db.query(Document).filter(Document.id == payload.document_id).first()
-    if not doc:
-        raise HTTPException(status_code=404, detail="Dokumen tidak ditemukan.")
+    # Validasi keberadaan & kepemilikan dokumen
+    get_owned_document(db, payload.document_id, member_id)
 
     bookmark = Bookmark(
         id=str(uuid.uuid4()),
@@ -113,6 +112,9 @@ def save_study_note(
     """Menyimpan atau memperbarui catatan belajar mandiri."""
     ensure_user_exists(db, member_id)
     
+    if payload.document_id:
+        get_owned_document(db, payload.document_id, member_id)
+
     # Cari catatan yang sudah ada untuk kombinasi (user_id, document_id, scope)
     query = db.query(StudyNote).filter(
         StudyNote.user_id == member_id,
